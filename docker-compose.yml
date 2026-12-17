@@ -1,14 +1,30 @@
+# ============================================================================
+# PERUBAHAN REMEDIASI AUDIT (F-01 .. F-20)
+#   F-12 : SANCTUM_EXPIRATION & TRAINING_LAB_ENABLED di-expose sebagai env.
+#   F-13 : TIDAK ADA lagi secret hardcoded. APP_KEY, DB_PASSWORD, LAB_DB_PASSWORD
+#          wajib diisi dari .env (`:?Set ...` membuat compose gagal start bila kosong),
+#          dan nilai default tidak lagi ada di file ini.
+#   F-14 : port web hanya di-bind ke 127.0.0.1 (bukan 0.0.0.0) agar aplikasi
+#          tidak terekspos ke LAN/publik. Untuk penggunaan di luar lokal wajib TLS.
+#   F-18 : hardening container: security_opt no-new-privileges, batas memori/CPU/pids,
+#          healthcheck backend, DB tidak dipublish ke host.
+#   F-19 : TRAINING_LAB_ENABLED default false (endpoint lab mati).
+# ============================================================================
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: cism
       POSTGRES_USER: cism
+      # F-13: password hanya dari .env, tidak lagi hardcoded di file ini.
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      # F-13: password role lab diambil dari .env (dulu di-hardcode di postgres-init.sql).
       LAB_DB_PASSWORD: ${LAB_DB_PASSWORD:?Set LAB_DB_PASSWORD in .env}
     volumes:
       - "pgdata:/var/lib/postgresql/data"
+      # F-13: init file kini skrip yang membaca password dari env, bukan SQL hardcoded.
       - "./backend/docker/postgres-init.sh:/docker-entrypoint-initdb.d/10-training.sh:ro"
+    # F-18: batasi resource DB agar satu service yang bermasalah tidak menjatuhkan host.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U cism -d cism"]
       interval: 5s
@@ -23,6 +39,7 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      # F-13: APP_KEY wajib diisi lewat .env; tidak lagi hardcoded di compose.
       APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
       APP_URL: http://127.0.0.1:${CISM_HTTP_PORT:-8081}
       DB_CONNECTION: pgsql
@@ -37,7 +54,9 @@ services:
       LAB_DB_USERNAME: cism_lab
       LAB_DB_PASSWORD: ${LAB_DB_PASSWORD:?Set LAB_DB_PASSWORD in .env}
       TRAINING_LAB_ENABLED: ${TRAINING_LAB_ENABLED:-false}
+      # F-12: token Sanctum kedaluwarsa (menit), default 8 jam.
       SANCTUM_EXPIRATION: ${SANCTUM_EXPIRATION:-480}
+      # F-20: CORS origin eksplisit (bukan wildcard).
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://127.0.0.1:8081,http://localhost:8081}
     depends_on:
       db: {condition: service_healthy}
@@ -53,6 +72,8 @@ services:
     pids_limit: 256
   frontend:
     build: ./frontend
+    # F-14: hanya listening di loopback 127.0.0.1 (sebelumnya 0.0.0.0), jadi
+    # aplikasi tidak bisa diakses dari jaringan lain tanpa disengaja.
     ports: ["127.0.0.1:${CISM_HTTP_PORT:-8081}:80"]
     depends_on:
       backend: {condition: service_healthy}

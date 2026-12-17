@@ -8,6 +8,29 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
+/**
+ * Training Lab controller (endpoint lab untuk pelatihan).
+ *
+ * PERUBAHAN PADA COMMIT REMEDIASI AUDIT (F-01 .. F-20):
+ * Sebelumnya seluruh endpoint di sini hanya dicek `auth()->check()`, jadi bisa
+ * dipanggil role apa pun, tanpa otorisasi, tanpa catatan audit, dan memakai
+ * query yang di-interpolasi. Yang diubah pada commit ini:
+ *
+ *  - F-01  report()      : SQL di-interpolasi -> query builder + binding.
+ *  - F-03  run()         : tiap case wajib lolos requireRole() (least privilege).
+ *  - F-04  requestDetail(): filter owner_id untuk role requester (menutup IDOR).
+ *  - F-05  privilege()   : admin-only + whitelist nilai role (anti privilege escalation).
+ *  - F-06  authenticate(): password diverifikasi sungguhan via Hash::check().
+ *  - F-07  reserve()     : transaksi + lockForUpdate (menutup race/TOCTOU).
+ *  - F-08  upload()      : allowlist mimes:pdf + cek magic byte + kuota 50MB.
+ *  - F-09  workflow()    : admin-only, status wajib 'pending', stok dicek & dikunci.
+ *  - F-10  material()    : invariant stock >= reserved + audit nilai lama/baru.
+ *  - F-11  audit()       : setiap akses kini dicatat ke tabel training_audits.
+ *  - F-19  route lab     : di-gate config('app.training_lab'), mati di mode normal.
+ *
+ * Catatan: endpoint ini tetap "sengaja rentan" untuk latihan, tetapi hanya bila
+ * TRAINING_LAB_ENABLED=true; di mode default (false) route-nya tidak terdaftar.
+ */
 class TrainingController extends Controller
 {
     private function lab()
@@ -15,11 +38,16 @@ class TrainingController extends Controller
         return DB::connection('training');
     }
 
+    // F-03: helper otorisasi berbasis peran. Sebelumnya hanya ada cek auth,
+    // sehingga Requester/Warehouse bisa memanggil endpoint admin (broken access control).
     private function requireRole(array $roles): void
     {
         abort_unless(in_array(auth()->user()->role, $roles, true), 403);
     }
 
+    // F-11: audit trail yang sebelumnya tidak pernah menyimpan apa pun
+    // (logging() hanya menghitung baris). Sekarang tiap akses dicatat: siapa,
+    // kasus apa, kapan, agar bisa dideteksi/diinvestigasi.
     private function audit(string $case, string $event, array $details = []): void
     {
         $this->lab()->table('training_audits')->insert([
@@ -32,6 +60,9 @@ class TrainingController extends Controller
         ]);
     }
 
+    // F-03: poin masuk tunggal. Case 'authentication' memang tanpa token
+    // (login lab), case lain wajib sudah login. Otorisasi per case ada di
+    // masing-masing method, bukan hanya cek auth() seperti sebelumnya.
     public function run(Request $r, string $case)
     {
         if ($case === 'authentication') return $this->authenticate($r);
@@ -51,6 +82,9 @@ class TrainingController extends Controller
         };
     }
 
+    // F-01 (CRITICAL): sebelumnya `WHERE name LIKE '%{$search}%'` -> SQL injection.
+    // Sekarang pakai query builder (parameter binding) + escape wildcard % dan _
+    // + pembatasan panjang input (max:150) + whitelist kolom + audit akses.
     private function report(Request $r)
     {
         $this->requireRole(['admin', 'warehouse']);
@@ -65,6 +99,8 @@ class TrainingController extends Controller
         return ['records' => $rows, 'count' => $rows->count()];
     }
 
+    // F-03: sebelumnya role mana pun bisa mengubah catatan supplier.
+    // Kini admin-only, plus null-check baris fixture (F-20) supaya tidak error 500.
     private function supplier(Request $r)
     {
         $this->requireRole(['admin']);
@@ -76,6 +112,10 @@ class TrainingController extends Controller
         return ['id' => $row->id, 'name' => $row->name, 'content' => $d['content']];
     }
 
+    // F-04 (IDOR): sebelumnya bisa membaca request milik owner lain hanya
+    // dengan menebak id. Kini requester hanya boleh melihat miliknya sendiri
+    // (filter owner_id), admin tetap boleh lihat semua, dan memakai 404 bukan 403
+    // supaya id tidak bisa di-enumerate.
     private function requestDetail(Request $r)
     {
         $this->requireRole(['admin', 'requester']);
@@ -90,6 +130,9 @@ class TrainingController extends Controller
         return ['id' => $row->id, 'name' => $row->name, 'content' => $row->content, 'status' => $row->status, 'owner_id' => $row->owner_id];
     }
 
+    // F-05 (privilege escalation): sebelumnya user mana pun bisa menaikkan role
+    // fixture ke 'admin' tanpa cek. Kini admin-only, nilai role di-whitelist,
+    // baris dikunci saat transaksi, dan perubahan (old -> new) dicatat audit.
     private function privilege(Request $r)
     {
         $this->requireRole(['admin']);
@@ -109,6 +152,10 @@ class TrainingController extends Controller
         return $updated;
     }
 
+    // F-08 (upload): sebelumnya `file|max:10240` menerima file apa pun.
+    // Kini: role warehouse saja, allowlist hanya PDF (mimes + extensions),
+    // verifikasi magic byte '%PDF' (bukan hanya MIME dari client), kuota total
+    // 50MB, dan nama file disanitasi sebelum disimpan.
     private function upload(Request $r)
     {
         $this->requireRole(['warehouse']);
@@ -127,6 +174,10 @@ class TrainingController extends Controller
         return ['name' => $name, 'stored' => Storage::disk('local')->exists($path), 'mime' => $file->getMimeType()];
     }
 
+    // F-06 (auth bypass): sebelumnya cukup cocokkan email -> sudah dianggap
+    // login, password tidak pernah dicek. Kini password wajib dan diverifikasi
+    // dengan Hash::check() terhadap password_hash di fixture; sukses/gagal
+    // kini dicatat ke training_audits.
     private function authenticate(Request $r)
     {
         $d = $r->validate([
@@ -149,6 +200,9 @@ class TrainingController extends Controller
         return response()->json(['authenticated' => $ok], $ok ? 200 : 401);
     }
 
+    // F-09 (approval bypass): sebelumnya role mana pun bisa approve berkali-kali
+    // tanpa cek status/stok. Kini admin-only, transaksi + lock, status wajib
+    // 'pending', stok tersedia dicek sebelum reservasi, dan hasilnya diaudit.
     private function workflow(Request $r)
     {
         $this->requireRole(['admin']);
@@ -170,6 +224,9 @@ class TrainingController extends Controller
         return $result;
     }
 
+    // F-10: sebelumnya semua user bisa mengubah name/stock/reserved tanpa batas.
+    // Kini role terbatas, hanya admin yang boleh mengubah nama, invariant
+    // stock >= reserved divalidasi, baris dikunci, dan nilai lama dicatat audit.
     private function material(Request $r)
     {
         $this->requireRole(['admin', 'warehouse']);
@@ -204,6 +261,9 @@ class TrainingController extends Controller
         return $updated;
     }
 
+    // F-07 (race/TOCTOU): sebelumnya cek stok -> usleep -> increment tanpa
+    // transaksi, sehingga dua request paralel bisa membuat reserved > stock.
+    // Kini semuanya dalam transaksi + lockForUpdate, sama seperti CismController::decide.
     private function reserve(Request $r)
     {
         $this->requireRole(['admin']);
@@ -220,6 +280,8 @@ class TrainingController extends Controller
         return $result;
     }
 
+    // F-11: endpoint ini dulu hanya menghitung baris audit (tidak pernah menulis).
+    // Sekarang benar-benar menyimpan event + aktor, dan aksesnya dibatasi admin.
     private function logging(Request $r)
     {
         $this->requireRole(['admin']);
@@ -238,6 +300,8 @@ class TrainingController extends Controller
         ];
     }
 
+    // F-11: reset fixture tidak lagi menghapus audit (audit harus append-only,
+    // penghapusan hanya lewat prosedur terkontrol), dan tetap admin-only.
     public function reset()
     {
         abort_unless(auth()->user()->role === 'admin', 403);

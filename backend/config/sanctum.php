@@ -50,6 +50,9 @@ return [
     |
     */
 
+    // F-12: sebelumnya `expiration => null` (token hidup selamanya). Kini token
+    // Sanctum kedaluwarsa setelah SANCTUM_EXPIRATION menit (default 480 = 8 jam)
+    // agar token yang bocor tidak bisa dipakai selamanya.
     'expiration' => (int) env('SANCTUM_EXPIRATION', 480),
 
     /*

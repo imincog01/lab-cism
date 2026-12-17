@@ -13,6 +13,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // F-12: daftarkan alias `active` -> EnsureUserIsActive supaya bisa dipakai
+        // di routes/api.php. Wajib dipasang di semua route terautentikasi agar
+        // akun nonaktif tidak bisa tetap memakai token lama.
         $middleware->alias([
             'active' => EnsureUserIsActive::class,
         ]);

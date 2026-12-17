@@ -9,8 +9,26 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
+/**
+ * Controller utama CISM (inventory, request, approval, user, report).
+ *
+ * PERUBAHAN REMEDIASI AUDIT (F-01 .. F-20) yang ada di file ini:
+ *  - F-02  USER_COLUMNS + userQuery() : hanya kolom aman yang diambil/dikembalikan,
+ *          tidak pernah lagi password / remember_token / email_verified_at.
+ *  - F-05  update()/destroy() users   : cegah admin men-depromote/menonaktifkan/
+ *          menghapus dirinya sendiri atau admin aktif terakhir.
+ *  - F-08  upload()                   : allowlist PDF + cek magic byte '%PDF'.
+ *  - F-12  revoke token saat role/active berubah atau user dihapus; logout
+ *          hanya mencabut token saat ini (token punya masa berlaku, lihat config/sanctum.php).
+ *  - F-15  download()                 : tambah header X-Content-Type-Options: nosniff.
+ *  - F-16  login()                    : dummy hash agar waktu respons seragam saat
+ *          email tidak terdaftar, plus audit login_failed.
+ *  - F-17  report()                   : sanitasi sel CSV yang diawali = + - @ (CSV injection).
+ */
 class CismController extends Controller
 {
+    // F-02: daftar kolom eksplisit untuk tabel users. Sebelumnya query `users`
+    // mengembalikan seluruh kolom termasuk password hash & remember_token ke API/UI.
     private const USER_COLUMNS = ['id', 'name', 'email', 'role', 'active', 'created_at', 'updated_at'];
 
     private function log(string $event, array $details = []): void
@@ -29,6 +47,7 @@ class CismController extends Controller
     private function warehouse(): void { abort_unless(auth()->user()->role === 'warehouse', 403); }
     private function requester(): void { abort_unless(auth()->user()->role === 'requester', 403); }
 
+    // F-02: semua list/detail/update user wajib lewat query ini agar kolom sensitif tidak pernah ikut terkirim.
     private function userQuery()
     {
         return DB::table('users')->select(self::USER_COLUMNS);
@@ -38,6 +57,9 @@ class CismController extends Controller
     {
         $d = $r->validate(['email' => 'required|email', 'password' => 'required|string']);
         $u = User::where('email', $d['email'])->first();
+        // F-16: dummy hash bcrypt. Tetap jalankan Hash::check walau user tidak
+        // ditemukan supaya waktu respons tidak membocorkan apakah email terdaftar
+        // (mencegah user enumeration lewat timing).
         $hash = $u?->password ?: '$2y$12$m5l7f0MI0GcYwSdWUmugP.DXG5N34y8eFhCX0reVl1Tcc3fNlWBru';
         $valid = Hash::check($d['password'], $hash);
         if (! $u || ! $u->active || ! $valid) {
@@ -55,6 +77,8 @@ class CismController extends Controller
         return ['token' => $u->createToken('cism')->plainTextToken, 'user' => $u->only('id', 'name', 'email', 'role')];
     }
 
+    // F-12: logout hanya mencabut token yang dipakai request ini. Masa berlaku
+    // token dibatasi lewat config/sanctum.php (SANCTUM_EXPIRATION, default 480 menit).
     public function logout()
     {
         auth()->user()->currentAccessToken()->delete();
@@ -79,6 +103,8 @@ class CismController extends Controller
         ];
     }
 
+    // F-02: untuk tabel users, query memakai userQuery() (select kolom eksplisit)
+    // agar password/remember_token tidak pernah ikut di respons.
     public function index(string $table)
     {
         $allowed = ['materials', 'suppliers', 'material_requests', 'movements', 'documents', 'audit_logs', 'users'];
@@ -148,6 +174,8 @@ class CismController extends Controller
         abort_unless(in_array($table, ['materials', 'suppliers', 'users']), 404);
         abort_unless(DB::table($table)->where('id', $id)->exists(), 404);
         if ($table === 'users') {
+            // F-05 / F-20: cegah admin men-demote atau menonaktifkan akunnya
+            // sendiri, dan cegah admin aktif terakhir dihapus dari sistem.
             $data = $r->validate([
                 'name' => 'sometimes|string|max:120',
                 'email' => ['sometimes', 'email', Rule::unique('users')->ignore($id)],
@@ -166,6 +194,8 @@ class CismController extends Controller
                 abort(422, 'Cannot remove the last active admin');
             }
             DB::table('users')->where('id', $id)->update($data + ['updated_at' => now()]);
+            // F-12: kalau role berubah atau akun dinonaktifkan, cabut semua token
+            // user tersebut supaya sesi lama tidak tetap bisa dipakai.
             if (($data['role'] ?? $target->role) !== $target->role || (isset($data['active']) && ! $data['active'])) {
                 $target->tokens()->delete();
             }
@@ -199,6 +229,8 @@ class CismController extends Controller
         abort_unless(in_array($table, ['materials', 'suppliers', 'users']), 404);
         abort_unless(DB::table($table)->where('id', $id)->exists(), 404);
         if ($table === 'users') {
+            // F-05 / F-20: tidak boleh menghapus diri sendiri atau admin aktif
+            // terakhir, dan token user yang dihapus harus langsung dicabut (F-12).
             $target = User::findOrFail($id);
             abort_if($target->id === auth()->id(), 422, 'Cannot delete your own account');
             $activeAdmins = User::where('role', 'admin')->where('active', true)->count();
@@ -334,6 +366,9 @@ class CismController extends Controller
             'file' => 'required|file|mimes:pdf|extensions:pdf|max:10240',
         ]);
         $f = $d['file'];
+        // F-08: jangan percaya ekstensi/MIME dari client. Selain aturan mimes:pdf,
+        // cek magic byte file harus diawali '%PDF' agar file non-PDF yang di-rename
+        // tetap ditolak.
         $head = file_get_contents($f->getRealPath(), false, null, 0, 4);
         abort_if(strtolower((string) $f->getMimeType()) !== 'application/pdf' || $head !== '%PDF', 422, 'Invalid PDF file');
         $path = $f->store('sds', 'local');
@@ -354,6 +389,8 @@ class CismController extends Controller
         $this->warehouse();
         $doc = DB::table('documents')->find($id);
         abort_unless($doc, 404);
+        // F-15: paksa download + nosniff supaya browser tidak menebak tipe file
+        // dan tidak mengeksekusi konten yang diunduh.
         $response = Storage::disk('local')->download($doc->path, $doc->name);
         $response->headers->set('X-Content-Type-Options', 'nosniff');
         return $response;
@@ -399,6 +436,8 @@ class CismController extends Controller
             $headers = ['SKU', 'Material', 'Stock', 'Reserved', 'Reorder', 'Supplier'];
         }
         $filename = $type === 'movements' ? 'movement.csv' : 'inventory.csv';
+        // F-17 (CSV injection): nilai yang diawali =, +, -, @, tab, atau CR bisa
+        // dieksekusi sebagai formula oleh spreadsheet. Prefix dengan tanda kutip (') agar diperlakukan sebagai teks.
         $sanitize = static function ($value) {
             if (! is_string($value)) return $value;
             $trimmed = ltrim($value);

@@ -123,6 +123,9 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    // F-19: feature flag Training Lab. Dulu route lab (F-01..F-11) selalu aktif di
+    // API produksi. Sekarang route lab hanya didaftarkan bila TRAINING_LAB_ENABLED=true,
+    // dan default-nya false sehingga tidak terekspos di deployment normal.
     'training_lab' => (bool) env('TRAINING_LAB_ENABLED', false),
 
 ];

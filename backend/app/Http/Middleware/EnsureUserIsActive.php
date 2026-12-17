@@ -9,6 +9,10 @@ use Symfony\Component\HttpFoundation\Response;
 
 class EnsureUserIsActive
 {
+    // F-12: middleware ini dibuat baru karena dulu `active` hanya dicek pada saat
+    // login. Akun yang dinonaktifkan oleh admin masih bisa memakai token lamanya
+    // selama token belum kedaluwarsa. Sekarang setiap request mengecek ulang,
+    // menolak dengan 401, dan mencatat kejadian ke audit_logs.
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
