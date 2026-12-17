@@ -4,33 +4,41 @@ services:
     environment:
       POSTGRES_DB: cism
       POSTGRES_USER: cism
-      POSTGRES_PASSWORD: cism-local-only
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      LAB_DB_PASSWORD: ${LAB_DB_PASSWORD:?Set LAB_DB_PASSWORD in .env}
     volumes:
       - "pgdata:/var/lib/postgresql/data"
-      - "./backend/docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-training.sql:ro"
+      - "./backend/docker/postgres-init.sh:/docker-entrypoint-initdb.d/10-training.sh:ro"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U cism -d cism"]
       interval: 5s
       timeout: 3s
       retries: 20
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
   backend:
     build: ./backend
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
-      APP_KEY: base64:Q0lTTVRyYWluaW5nS2V5Rm9yTG9jYWxVc2VPbmx5MTI=
-      APP_URL: http://127.0.0.1:8080
+      APP_KEY: ${APP_KEY:?Set APP_KEY in .env}
+      APP_URL: http://127.0.0.1:${CISM_HTTP_PORT:-8081}
       DB_CONNECTION: pgsql
       DB_HOST: db
       DB_PORT: 5432
       DB_DATABASE: cism
       DB_USERNAME: cism
-      DB_PASSWORD: cism-local-only
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       LAB_DB_HOST: db
       LAB_DB_PORT: 5432
       LAB_DB_DATABASE: cism_training
       LAB_DB_USERNAME: cism_lab
-      LAB_DB_PASSWORD: cism-lab-local
+      LAB_DB_PASSWORD: ${LAB_DB_PASSWORD:?Set LAB_DB_PASSWORD in .env}
+      TRAINING_LAB_ENABLED: ${TRAINING_LAB_ENABLED:-false}
+      SANCTUM_EXPIRATION: ${SANCTUM_EXPIRATION:-480}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://127.0.0.1:8081,http://localhost:8081}
     depends_on:
       db: {condition: service_healthy}
     volumes: ["sdsdata:/var/www/html/storage/app/private"]
@@ -39,11 +47,19 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
   frontend:
     build: ./frontend
     ports: ["127.0.0.1:${CISM_HTTP_PORT:-8081}:80"]
     depends_on:
       backend: {condition: service_healthy}
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
 volumes:
   pgdata:
   sdsdata:

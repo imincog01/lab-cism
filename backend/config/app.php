@@ -123,4 +123,6 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    'training_lab' => (bool) env('TRAINING_LAB_ENABLED', false),
+
 ];

@@ -5,15 +5,16 @@
 ## Menjalankan aplikasi
 
 1. Pastikan Docker dan Docker Compose tersedia.
-2. Dari folder proyek, jalankan:
+2. Salin `.env.example` ke `.env`, lalu isi `APP_KEY` (mis. `base64:` + 32 byte acak base64), `DB_PASSWORD`, dan `LAB_DB_PASSWORD` dengan nilai unik. `TRAINING_LAB_ENABLED` default `false`.
+3. Dari folder proyek, jalankan:
 
    ```bash
    sudo docker compose up --build -d
    ```
 
-3. Buka <http://127.0.0.1:8081>.
+4. Buka <http://127.0.0.1:8081>.
 
-Backend menjalankan migrasi dan seeder demo saat mulai. Port web hanya terikat ke localhost. Ubah port dengan variabel `CISM_HTTP_PORT`, misalnya `CISM_HTTP_PORT=8082 sudo docker compose up --build -d`.
+Backend menjalankan migrasi dan seeder demo saat mulai. Port web hanya terikat ke localhost. Ubah port dengan variabel `CISM_HTTP_PORT`, misalnya `CISM_HTTP_PORT=8082 sudo docker compose up --build -d`. Jangan gunakan nilai `APP_KEY`/password dari repo atau contoh di luar lingkungan pelatihan lokal.
 
 Gunakan akun pelatihan di [DEMO_ACCOUNTS.md](DEMO_ACCOUNTS.md). Untuk panduan peserta, baca [STUDENT_GUIDE.md](STUDENT_GUIDE.md). Deskripsi fitur, role, dan tanggung jawab ada di [documentation.md](documentation.md). 
 ## Menghentikan dan menjalankan kembali
